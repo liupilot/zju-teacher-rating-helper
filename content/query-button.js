@@ -4,7 +4,7 @@
   const LOG_PREFIX = "[ZJU Teacher Helper]";
   const BUTTON_CLASS = "zju-teacher-helper-query-button";
   const BUTTON_LABEL = "⭐ 查询评价";
-  const CHALAOSHI_BASE_URL = "https://dahua309.uk/";
+  const CHALAOSHI_BASE_URL = "https://chalaoshi.de/";
   const STATE_CLASSES = {
     loading: "zju-teacher-helper-query-loading",
     found: "zju-teacher-helper-query-found",

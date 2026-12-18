@@ -1,26 +1,39 @@
 (() => {
   "use strict";
 
-  // 查老师新站（dahua309.uk）没有公开的 CSV 静态文件，
-  // 改为直接请求站点的搜索片段与教师页 HTML，并从 API 子域读取评论。
-  const SITE_BASE_URL = "https://dahua309.uk/";
-  const SEARCH_URL = "https://dahua309.uk/search?q=";
-  const TEACHER_URL_PREFIX = "https://dahua309.uk/t/";
-  const COMMENTS_API_BASE = "https://api.dahua309.uk/comments/";
+  // 查老师站点没有公开的 CSV 静态文件，
+  // 直接请求站点的搜索片段与教师页 HTML，并从 API 子域读取评论。
+  // 数据源按顺序尝试：官网 chalaoshi.de（需要代理才能直连），
+  // 非官方镜像 dahua309.uk（免代理，但每天有转发额度，北京时间 08:00 恢复）。
+  const SITE_SOURCES = [
+    {
+      id: "chalaoshi.de",
+      site: "https://chalaoshi.de/",
+      api: "https://api.chalaoshi.de/comments/"
+    },
+    {
+      id: "dahua309.uk",
+      site: "https://dahua309.uk/",
+      api: "https://api.dahua309.uk/comments/"
+    }
+  ];
   const DEFAULT_REVIEW_LIMIT = 20;
 
-  // 查老师新站有限流：短时间并发多个请求会返回 429，偶发 503。
+  // 站点有限流：短时间并发多个请求会返回 429，偶发 503。
   // 所有请求改为串行排队并保留间隔，遇到 429/503 自动重试。
   const REQUEST_INTERVAL_MS = 600;
   const REQUEST_MAX_ATTEMPTS = 4;
+  const REQUEST_TIMEOUT_MS = 10000;
   const RETRY_BASE_DELAY_MS = 2000;
   const RETRY_MAX_DELAY_MS = 10000;
   const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
   const DETAIL_CACHE_TTL_MS = 60 * 60 * 1000;
+  const QUOTA_NOTICE_PATTERN = /今日访问额度已用完|额度已经用完/;
 
   let requestChain = Promise.resolve();
   let lastRequestFinishedAt = 0;
   let pauseUntil = 0;
+  let activeSourceIndex = 0;
   const searchCache = new Map();
   const detailCache = new Map();
 
@@ -95,33 +108,87 @@
     return Number.isFinite(value) ? value : null;
   }
 
-  async function fetchText(url) {
+  function currentSource() {
+    return SITE_SOURCES[activeSourceIndex];
+  }
+
+  async function fetchOnce(url) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      return await fetch(url, {
+        credentials: "omit",
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 对单个地址发请求：网络错误/超时直接抛出（交给上层换数据源），
+  // 429/503 按指数退避重试。
+  async function requestWithRetry(url) {
+    let lastError = null;
+    for (let attempt = 1; attempt <= REQUEST_MAX_ATTEMPTS; attempt += 1) {
+      let response = null;
+      try {
+        response = await fetchOnce(url);
+      } catch (error) {
+        const reason =
+          error && error.name === "AbortError"
+            ? `请求超时（${REQUEST_TIMEOUT_MS}ms）`
+            : (error && error.message) || String(error);
+        throw new Error(`请求失败：${reason}`);
+      }
+      if (response.ok) {
+        const text = await response.text();
+        if (QUOTA_NOTICE_PATTERN.test(text)) {
+          throw new Error("今日访问额度已用完");
+        }
+        return text;
+      }
+      lastError = new Error(`加载查老师数据失败：HTTP ${response.status}`);
+      if (response.status !== 429 && response.status !== 503) {
+        break;
+      }
+      if (attempt < REQUEST_MAX_ATTEMPTS) {
+        const retryAfter = Number(response.headers.get("Retry-After"));
+        const delay =
+          Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(retryAfter, 10) * 1000
+            : Math.min(
+                RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
+                RETRY_MAX_DELAY_MS
+              );
+        // 触发限流后让队列里后续请求也一起等一会，避免继续撞限流。
+        pauseUntil = Math.max(pauseUntil, Date.now() + delay);
+        await sleep(delay);
+      }
+    }
+    throw lastError;
+  }
+
+  // 依次尝试各个数据源（从上次成功的源开始），成功的源会被记为当前源。
+  async function fetchText(buildUrl) {
     return enqueueRequest(async () => {
-      let lastError = null;
-      for (let attempt = 1; attempt <= REQUEST_MAX_ATTEMPTS; attempt += 1) {
-        const response = await fetch(url, { credentials: "omit" });
-        if (response.ok) {
-          return response.text();
-        }
-        lastError = new Error(`加载查老师数据失败：HTTP ${response.status}`);
-        if (response.status !== 429 && response.status !== 503) {
-          break;
-        }
-        if (attempt < REQUEST_MAX_ATTEMPTS) {
-          const retryAfter = Number(response.headers.get("Retry-After"));
-          const delay =
-            Number.isFinite(retryAfter) && retryAfter > 0
-              ? Math.min(retryAfter, 10) * 1000
-              : Math.min(
-                  RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
-                  RETRY_MAX_DELAY_MS
-                );
-          // 触发限流后让队列里后续请求也一起等一会，避免继续撞限流。
-          pauseUntil = Math.max(pauseUntil, Date.now() + delay);
-          await sleep(delay);
+      const errors = [];
+      for (let offset = 0; offset < SITE_SOURCES.length; offset += 1) {
+        const index = (activeSourceIndex + offset) % SITE_SOURCES.length;
+        const source = SITE_SOURCES[index];
+        try {
+          const text = await requestWithRetry(buildUrl(source));
+          activeSourceIndex = index;
+          return { text, source };
+        } catch (error) {
+          const message = (error && error.message) || String(error);
+          errors.push(`${source.id}：${message}`);
         }
       }
-      throw lastError;
+      throw new Error(
+        errors.length > 0
+          ? `加载查老师数据失败（${errors.join("；")}）`
+          : "加载查老师数据失败：无可用数据源"
+      );
     });
   }
 
@@ -306,7 +373,9 @@
     if (cached !== undefined && Date.now() - cached.at < SEARCH_CACHE_TTL_MS) {
       return cached.results;
     }
-    const html = await fetchText(`${SEARCH_URL}${encodeURIComponent(name)}`);
+    const { text: html } = await fetchText(
+      (source) => `${source.site}search?q=${encodeURIComponent(name)}`
+    );
     const results = parseSearchResults(html);
     searchCache.set(name, { at: Date.now(), results });
     return results;
@@ -317,15 +386,17 @@
     if (cached !== undefined && Date.now() - cached.at < DETAIL_CACHE_TTL_MS) {
       return cached.detail;
     }
-    const html = await fetchText(`${TEACHER_URL_PREFIX}${tid}/`);
+    const { text: html } = await fetchText(
+      (source) => `${source.site}t/${tid}/`
+    );
     const detail = parseTeacherPage(html);
     detailCache.set(tid, { at: Date.now(), detail });
     return detail;
   }
 
   async function fetchReviews(tid, limit = DEFAULT_REVIEW_LIMIT) {
-    const html = await fetchText(
-      `${COMMENTS_API_BASE}${encodeURIComponent(tid)}?sort=time`
+    const { text: html } = await fetchText(
+      (source) => `${source.api}${encodeURIComponent(tid)}?sort=time`
     );
     const comments = parseComments(html, limit);
     // 被 Cloudflare 拦截时返回的是挑战页，不含评论结构。
@@ -347,7 +418,7 @@
   }
 
   function buildSearchUrl() {
-    return SITE_BASE_URL;
+    return currentSource().site;
   }
 
   function buildResult({
@@ -508,7 +579,7 @@
       courses: detail !== null ? detail.courses : [],
       reviews,
       reviewsUnavailable,
-      url: `${TEACHER_URL_PREFIX}${selected.id}/`
+      url: `${currentSource().site}t/${selected.id}/`
     });
   }
 

@@ -2,7 +2,7 @@
   "use strict";
 
   const LOG_PREFIX = "[ZJU Teacher Helper]";
-  const CHALAOSHI_BASE_URL = "https://dahua309.uk/";
+  const CHALAOSHI_BASE_URL = "https://chalaoshi.de/";
   const MAX_REVIEWS = 5;
   const STYLES = `
     :host {
