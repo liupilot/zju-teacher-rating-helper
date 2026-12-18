@@ -394,10 +394,14 @@
     );
 
     result.candidates.forEach((candidate) => {
+      const count =
+        candidate.reviewCount === null || candidate.reviewCount === undefined
+          ? ""
+          : `（${candidate.reviewCount} 条评价）`;
       const button = createElement(
         "button",
         "zju-teacher-helper-modal-candidate",
-        `${candidate.name} · ${candidate.college} · 评分 ${formatRating(candidate.rating)}（${candidate.reviewCount || 0} 条评价）`
+        `${candidate.name} · ${candidate.college} · 评分 ${formatRating(candidate.rating)}${count}`
       );
       button.addEventListener("click", () => {
         open(candidate.name, { college: candidate.college });

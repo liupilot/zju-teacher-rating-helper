@@ -2,7 +2,7 @@ importScripts("teacher-service.js");
 importScripts("cache-service.js");
 
 const LOG_PREFIX = "[ZJU Teacher Helper]";
-const QUERY_TIMEOUT_MS = 20000;
+const QUERY_TIMEOUT_MS = 180000;
 const REFERER_RULE_ID = 1;
 const REFERER_RULE_VALUE = "https://dahua309.uk/";
 const pendingRequests = new Map();

@@ -8,7 +8,46 @@
   const TEACHER_URL_PREFIX = "https://dahua309.uk/t/";
   const COMMENTS_API_BASE = "https://api.dahua309.uk/comments/";
   const DEFAULT_REVIEW_LIMIT = 20;
-  const MAX_CANDIDATE_DETAIL_FETCH = 8;
+
+  // 查老师新站有限流：短时间并发多个请求会返回 429，偶发 503。
+  // 所有请求改为串行排队并保留间隔，遇到 429/503 自动重试。
+  const REQUEST_INTERVAL_MS = 600;
+  const REQUEST_MAX_ATTEMPTS = 4;
+  const RETRY_BASE_DELAY_MS = 2000;
+  const RETRY_MAX_DELAY_MS = 10000;
+  const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
+  const DETAIL_CACHE_TTL_MS = 60 * 60 * 1000;
+
+  let requestChain = Promise.resolve();
+  let lastRequestFinishedAt = 0;
+  let pauseUntil = 0;
+  const searchCache = new Map();
+  const detailCache = new Map();
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function enqueueRequest(task) {
+    const run = requestChain.then(async () => {
+      const wait =
+        Math.max(lastRequestFinishedAt + REQUEST_INTERVAL_MS, pauseUntil) -
+        Date.now();
+      if (wait > 0) {
+        await sleep(wait);
+      }
+      try {
+        return await task();
+      } finally {
+        lastRequestFinishedAt = Date.now();
+      }
+    });
+    requestChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
 
   function decodeEntities(text) {
     return text
@@ -57,11 +96,33 @@
   }
 
   async function fetchText(url) {
-    const response = await fetch(url, { credentials: "omit" });
-    if (!response.ok) {
-      throw new Error(`加载查老师数据失败：HTTP ${response.status}`);
-    }
-    return response.text();
+    return enqueueRequest(async () => {
+      let lastError = null;
+      for (let attempt = 1; attempt <= REQUEST_MAX_ATTEMPTS; attempt += 1) {
+        const response = await fetch(url, { credentials: "omit" });
+        if (response.ok) {
+          return response.text();
+        }
+        lastError = new Error(`加载查老师数据失败：HTTP ${response.status}`);
+        if (response.status !== 429 && response.status !== 503) {
+          break;
+        }
+        if (attempt < REQUEST_MAX_ATTEMPTS) {
+          const retryAfter = Number(response.headers.get("Retry-After"));
+          const delay =
+            Number.isFinite(retryAfter) && retryAfter > 0
+              ? Math.min(retryAfter, 10) * 1000
+              : Math.min(
+                  RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
+                  RETRY_MAX_DELAY_MS
+                );
+          // 触发限流后让队列里后续请求也一起等一会，避免继续撞限流。
+          pauseUntil = Math.max(pauseUntil, Date.now() + delay);
+          await sleep(delay);
+        }
+      }
+      throw lastError;
+    });
   }
 
   function parseSearchResults(html) {
@@ -241,13 +302,25 @@
   }
 
   async function searchTeachers(name) {
+    const cached = searchCache.get(name);
+    if (cached !== undefined && Date.now() - cached.at < SEARCH_CACHE_TTL_MS) {
+      return cached.results;
+    }
     const html = await fetchText(`${SEARCH_URL}${encodeURIComponent(name)}`);
-    return parseSearchResults(html);
+    const results = parseSearchResults(html);
+    searchCache.set(name, { at: Date.now(), results });
+    return results;
   }
 
   async function fetchTeacherDetail(tid) {
+    const cached = detailCache.get(tid);
+    if (cached !== undefined && Date.now() - cached.at < DETAIL_CACHE_TTL_MS) {
+      return cached.detail;
+    }
     const html = await fetchText(`${TEACHER_URL_PREFIX}${tid}/`);
-    return parseTeacherPage(html);
+    const detail = parseTeacherPage(html);
+    detailCache.set(tid, { at: Date.now(), detail });
+    return detail;
   }
 
   async function fetchReviews(tid, limit = DEFAULT_REVIEW_LIMIT) {
@@ -268,7 +341,8 @@
       name: teacher.name,
       college: teacher.college,
       rating: teacher.rating,
-      reviewCount: teacher.reviewCount === undefined ? 0 : teacher.reviewCount
+      reviewCount:
+        teacher.reviewCount === undefined ? null : teacher.reviewCount
     };
   }
 
@@ -372,26 +446,6 @@
     };
   }
 
-  async function enrichCandidates(candidates) {
-    const limited = candidates.slice(0, MAX_CANDIDATE_DETAIL_FETCH);
-    return Promise.all(
-      limited.map(async (candidate) => {
-        const summary = teacherToSummary(candidate);
-        try {
-          const detail = await fetchTeacherDetail(candidate.id);
-          if (detail.college) {
-            summary.college = detail.college;
-          }
-          summary.rating = detail.rating;
-          summary.reviewCount = detail.reviewCount;
-        } catch {
-          // 详情页失败时退回搜索结果里的粗略数据。
-        }
-        return summary;
-      })
-    );
-  }
-
   async function queryTeacher(name, college = null, options = {}) {
     const match = await matchTeacher(name, college);
 
@@ -405,7 +459,8 @@
     }
 
     if (match.status === "ambiguous" || match.selected === null) {
-      const candidates = await enrichCandidates(match.candidates);
+      // 不再逐个拉候选详情页，避免触发站点限流；候选只显示搜索页里的评分。
+      const candidates = match.candidates.map(teacherToSummary);
       return buildResult({
         status: match.status,
         confidence: match.confidence,

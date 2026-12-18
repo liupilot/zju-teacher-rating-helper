@@ -80,7 +80,7 @@
 
     if (result.status === "found") {
       const reviewCount = result.reviewCount === null || result.reviewCount === undefined
-        ? 0
+        ? "—"
         : result.reviewCount;
       button.textContent = `⭐ ${formatRating(result.rating)} 💬 ${reviewCount}`;
       button.classList.add(STATE_CLASSES.found);
