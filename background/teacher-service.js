@@ -1,202 +1,279 @@
 (() => {
   "use strict";
 
-  const DATA_BASE_URL = "https://chalaoshi.netlify.app/cls/";
-  const TEACHER_CSV_URL = `${DATA_BASE_URL}teachers.csv`;
-  const GPA_JSON_URL = `${DATA_BASE_URL}gpa.json`;
+  // 查老师新站（dahua309.uk）没有公开的 CSV 静态文件，
+  // 改为直接请求站点的搜索片段与教师页 HTML，并从 API 子域读取评论。
+  const SITE_BASE_URL = "https://dahua309.uk/";
+  const SEARCH_URL = "https://dahua309.uk/search?q=";
+  const TEACHER_URL_PREFIX = "https://dahua309.uk/t/";
+  const COMMENTS_API_BASE = "https://api.dahua309.uk/comments/";
   const DEFAULT_REVIEW_LIMIT = 20;
+  const MAX_CANDIDATE_DETAIL_FETCH = 8;
 
-  const TEACHER_HEADERS = [
-    "id",
-    "姓名",
-    "学院",
-    "热度",
-    "评分人数",
-    "评分",
-    "拼音",
-    "拼音缩写"
-  ];
+  function decodeEntities(text) {
+    return text
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#0*39;|&apos;/gi, "'")
+      .replace(/&#x([0-9a-fA-F]+);/g, (match, hex) =>
+        String.fromCodePoint(parseInt(hex, 16))
+      )
+      .replace(/&#(\d+);/g, (match, dec) =>
+        String.fromCodePoint(Number(dec))
+      )
+      .replace(/&amp;/gi, "&");
+  }
 
-  const COMMENT_HEADERS = [
-    "评论id",
-    "老师id",
-    "老师姓名",
-    "发表时间",
-    "点赞减去点踩数量",
-    "点赞量",
-    "点踩量",
-    "内容"
-  ];
+  function stripTags(html) {
+    return html
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<[^>]*>/g, "");
+  }
 
-  let teacherRows = null;
-  let teacherRowsPromise = null;
-  let gpaMap = null;
-  let gpaMapPromise = null;
-  const collegeCommentsCache = new Map();
-  const collegeCommentsPromiseCache = new Map();
+  function cleanText(html) {
+    return decodeEntities(stripTags(html))
+      .replace(/\s+/g, " ")
+      .trim();
+  }
 
-  function parseCSV(text) {
-    const rows = [];
-    let row = [];
-    let field = "";
-    let inQuotes = false;
+  function cleanMultiline(html) {
+    return decodeEntities(stripTags(html))
+      .replace(/\r/g, "")
+      .split("\n")
+      .map((line) => line.replace(/[ \t]+/g, " ").trim())
+      .join("\n")
+      .trim();
+  }
 
-    for (let i = 0; i < text.length; i += 1) {
-      const char = text[i];
+  function parseScore(raw) {
+    const text = String(raw === undefined || raw === null ? "" : raw).trim();
+    if (text === "" || /^n\/?a$/i.test(text)) {
+      return null;
+    }
+    const value = Number(text);
+    return Number.isFinite(value) ? value : null;
+  }
 
-      if (inQuotes) {
-        if (char === '"') {
-          if (text[i + 1] === '"') {
-            field += '"';
-            i += 1;
-          } else {
-            inQuotes = false;
-          }
-        } else {
-          field += char;
-        }
+  async function fetchText(url) {
+    const response = await fetch(url, { credentials: "omit" });
+    if (!response.ok) {
+      throw new Error(`加载查老师数据失败：HTTP ${response.status}`);
+    }
+    return response.text();
+  }
+
+  function parseSearchResults(html) {
+    const results = [];
+    const chunks = html.split('<div class="item"');
+    for (let i = 1; i < chunks.length; i += 1) {
+      const chunk = chunks[i];
+      const idMatch = chunk.match(/\/t\/(\d+)\//);
+      const nameMatch = chunk.match(/<h3>([\s\S]*?)<\/h3>/);
+      if (idMatch === null || nameMatch === null) {
         continue;
       }
-
-      if (char === '"') {
-        inQuotes = true;
-      } else if (char === ",") {
-        row.push(field);
-        field = "";
-      } else if (char === "\n" || char === "\r") {
-        if (char === "\r" && text[i + 1] === "\n") {
-          i += 1;
-        }
-        row.push(field);
-        field = "";
-        if (row.some((cell) => cell.trim() !== "")) {
-          rows.push(row);
-        }
-        row = [];
-      } else {
-        field += char;
-      }
-    }
-
-    if (field !== "" || row.length > 0) {
-      row.push(field);
-      if (row.some((cell) => cell.trim() !== "")) {
-        rows.push(row);
-      }
-    }
-    return rows;
-  }
-
-  function toObjects(rows, headers) {
-    return rows.map((row) => {
-      const object = {};
-      headers.forEach((header, index) => {
-        object[header] = row[index] !== undefined ? row[index] : "";
+      const collegeMatch = chunk.match(/<p[^>]*>([\s\S]*?)<\/p>/);
+      const scoreMatch = chunk.match(/<h2>([\s\S]*?)<\/h2>/);
+      results.push({
+        id: idMatch[1],
+        name: cleanText(nameMatch[1]),
+        college: collegeMatch === null ? "" : cleanText(collegeMatch[1]),
+        rating: scoreMatch === null ? null : parseScore(cleanText(scoreMatch[1]))
       });
-      return object;
-    });
+    }
+    return results;
   }
 
-  async function loadTeachers() {
-    if (teacherRows !== null) {
-      return teacherRows;
-    }
-    if (teacherRowsPromise === null) {
-      teacherRowsPromise = fetch(TEACHER_CSV_URL)
-        .then((response) => {
-          if (!response.ok) {
-            throw new Error(`加载教师数据失败：HTTP ${response.status}`);
-          }
-          return response.text();
-        })
-        .then((text) => {
-          teacherRows = toObjects(
-            parseCSV(text.replace(/^\uFEFF/, "")),
-            TEACHER_HEADERS
-          );
-          return teacherRows;
-        })
-        .catch((error) => {
-          teacherRowsPromise = null;
-          throw error;
-        });
-    }
-    return teacherRowsPromise;
-  }
-
-  async function loadGpaMap() {
-    if (gpaMap !== null) {
-      return gpaMap;
-    }
-    if (gpaMapPromise === null) {
-      gpaMapPromise = fetch(GPA_JSON_URL)
-        .then((response) => {
-          if (!response.ok) {
-            throw new Error(`加载绩点数据失败：HTTP ${response.status}`);
-          }
-          return response.json();
-        })
-        .then((data) => {
-          gpaMap = data;
-          return gpaMap;
-        })
-        .catch((error) => {
-          gpaMapPromise = null;
-          throw error;
-        });
-    }
-    return gpaMapPromise;
-  }
-
-  async function loadCollegeComments(college) {
-    if (collegeCommentsCache.has(college)) {
-      return collegeCommentsCache.get(college);
-    }
-    if (collegeCommentsPromiseCache.has(college)) {
-      return collegeCommentsPromiseCache.get(college);
-    }
-
-    const url = `${DATA_BASE_URL}comment_${encodeURIComponent(college)}.csv`;
-    const promise = fetch(url)
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error(`加载评论数据失败：HTTP ${response.status}`);
-        }
-        return response.text();
-      })
-      .then((text) => {
-        const rows = toObjects(
-          parseCSV(text.replace(/^\uFEFF/, "")),
-          COMMENT_HEADERS
+  function parseCourses(sectionHtml) {
+    const courses = [];
+    sectionHtml
+      .split('<div class="row">')
+      .slice(1)
+      .forEach((row) => {
+        const nameMatch = row.match(
+          /<p class="course_name">([\s\S]*?)<\/p>/
         );
-        collegeCommentsCache.set(college, rows);
-        return rows;
-      })
-      .catch((error) => {
-        collegeCommentsPromiseCache.delete(college);
-        throw error;
+        if (nameMatch === null) {
+          return;
+        }
+        const gpaMatch = row.match(
+          /<div class="right">\s*<p>([\s\S]*?)<\/p>/
+        );
+        let gpa = null;
+        let students = null;
+        if (gpaMatch !== null) {
+          const parts = cleanText(gpaMatch[1]).split("/");
+          gpa = parts[0] ? parts[0].trim() : null;
+          students = parts[1] ? parts[1].trim() : null;
+        }
+        courses.push({
+          course: cleanText(nameMatch[1]),
+          gpa,
+          students
+        });
       });
+    return courses;
+  }
 
-    collegeCommentsPromiseCache.set(college, promise);
-    return promise;
+  function parseTeacherPage(html) {
+    const nameMatch = html.match(
+      /<div class="teacher">[\s\S]*?<h3>([\s\S]*?)<\/h3>/
+    );
+    const teacherStart = html.indexOf('<div class="teacher">');
+    const courseStart = html.indexOf('<div class="course-list');
+    const commentStart = html.indexOf('<div class="comment">');
+    const teacherBlock =
+      teacherStart === -1
+        ? ""
+        : html.slice(
+            teacherStart,
+            courseStart === -1 ? undefined : courseStart
+          );
+
+    const leftMatch = teacherBlock.match(
+      /<div class="left">([\s\S]*?)<div class="right">/
+    );
+    let college = null;
+    let rollCallRate = null;
+    if (leftMatch !== null) {
+      const leftHtml = leftMatch[1];
+      const paragraphs = leftHtml.match(/<p[^>]*>[\s\S]*?<\/p>/g) || [];
+      for (const paragraph of paragraphs) {
+        if (paragraph.includes("cmcinfo")) {
+          continue;
+        }
+        const text = cleanText(paragraph);
+        if (text === "") {
+          continue;
+        }
+        const rollCallMatch = text.match(
+          /([0-9.]+)%\s*的人认为该老师会点名/
+        );
+        if (rollCallMatch !== null) {
+          rollCallRate = Number(rollCallMatch[1]);
+          continue;
+        }
+        if (college === null) {
+          college = text;
+        }
+      }
+    }
+
+    const rightMatch = teacherBlock.match(
+      /<div class="right">([\s\S]*)/
+    );
+    let rating = null;
+    let reviewCount = 0;
+    if (rightMatch !== null) {
+      const rightHtml = rightMatch[1];
+      const scoreMatch = rightHtml.match(/<h2>([\s\S]*?)<\/h2>/);
+      rating = scoreMatch === null ? null : parseScore(cleanText(scoreMatch[1]));
+      const countMatch =
+        rightHtml.match(/(\d+)\s*人参与评分/) ||
+        rightHtml.match(/(\d+)\s*人参与打分/) ||
+        rightHtml.match(/(\d+)\s*人打分/);
+      if (countMatch !== null) {
+        reviewCount = Number(countMatch[1]) || 0;
+      } else if (/尚未收到足够的评分/.test(rightHtml)) {
+        reviewCount = 0;
+      }
+    }
+
+    const courses =
+      courseStart === -1
+        ? []
+        : parseCourses(
+            html.slice(
+              courseStart,
+              commentStart === -1 ? undefined : commentStart
+            )
+          );
+
+    return {
+      name: nameMatch === null ? "" : cleanText(nameMatch[1]),
+      college,
+      rating,
+      reviewCount,
+      rollCallRate,
+      courses
+    };
+  }
+
+  function parseComments(html, limit = DEFAULT_REVIEW_LIMIT) {
+    const comments = [];
+    const blocks = html.split('id="comment-page"').slice(1);
+    blocks.forEach((block) => {
+      const contentMatch = block.match(
+        /<div class="left">\s*<p>([\s\S]*?)<\/p>/
+      );
+      if (contentMatch === null) {
+        return;
+      }
+      const idMatch = block.match(/id="like_(\d+)"/);
+      const dateMatch = block.match(
+        /发布于\s*(?:&nbsp;|\s)*([0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2})/
+      );
+      const countMatch = block.match(
+        /class="\d+-count"[^>]*>([\s\S]*?)<\/(?:p|a|span)>/
+      );
+      const upvotes =
+        countMatch === null
+          ? 0
+          : Number(
+              decodeEntities(countMatch[1]).replace(/[^0-9-]/g, "")
+            ) || 0;
+      comments.push({
+        id: idMatch === null ? "" : idMatch[1],
+        teacherName: "",
+        time: dateMatch === null ? "" : dateMatch[1],
+        netUpvotes: upvotes,
+        upvotes,
+        downvotes: 0,
+        content: cleanMultiline(contentMatch[1])
+      });
+    });
+
+    return comments
+      .sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0))
+      .slice(0, limit);
+  }
+
+  async function searchTeachers(name) {
+    const html = await fetchText(`${SEARCH_URL}${encodeURIComponent(name)}`);
+    return parseSearchResults(html);
+  }
+
+  async function fetchTeacherDetail(tid) {
+    const html = await fetchText(`${TEACHER_URL_PREFIX}${tid}/`);
+    return parseTeacherPage(html);
+  }
+
+  async function fetchReviews(tid, limit = DEFAULT_REVIEW_LIMIT) {
+    const html = await fetchText(
+      `${COMMENTS_API_BASE}${encodeURIComponent(tid)}?sort=time`
+    );
+    const comments = parseComments(html, limit);
+    // 被 Cloudflare 拦截时返回的是挑战页，不含评论结构。
+    if (comments.length === 0 && !/comment-page|comment-container/.test(html)) {
+      throw new Error("评论接口返回异常（可能被拦截）");
+    }
+    return comments;
   }
 
   function teacherToSummary(teacher) {
     return {
       id: teacher.id,
-      name: teacher.姓名,
-      college: teacher.学院,
-      rating: Number(teacher.评分) || 0,
-      reviewCount: Number(teacher.评分人数) || 0,
-      pinyin: teacher.拼音,
-      pinyinAbbr: teacher.拼音缩写
+      name: teacher.name,
+      college: teacher.college,
+      rating: teacher.rating,
+      reviewCount: teacher.reviewCount === undefined ? 0 : teacher.reviewCount
     };
   }
 
-  function buildSearchUrl(name) {
-    const url = new URL("https://chalaoshi.netlify.app/");
-    url.searchParams.set("zju_teacher", name);
-    return url.toString();
+  function buildSearchUrl() {
+    return SITE_BASE_URL;
   }
 
   function buildResult({
@@ -207,7 +284,9 @@
     teacher = null,
     candidates = [],
     courses = [],
-    reviews = []
+    reviews = [],
+    reviewsUnavailable = false,
+    url = null
   }) {
     const result = {
       status,
@@ -218,14 +297,15 @@
       reviewCount: null,
       courses,
       reviews,
-      url: buildSearchUrl(name),
+      reviewsUnavailable,
+      url: url || buildSearchUrl(name),
       updatedAt: new Date().toISOString()
     };
 
     if (teacher !== null) {
-      result.college = teacher.学院;
-      result.rating = Number(teacher.评分);
-      result.reviewCount = Number(teacher.评分人数);
+      result.college = teacher.college || college;
+      result.rating = teacher.rating;
+      result.reviewCount = teacher.reviewCount;
     }
     if (candidates.length > 0) {
       result.candidates = candidates;
@@ -233,28 +313,9 @@
     return result;
   }
 
-  async function fetchReviews(teacher, limit = DEFAULT_REVIEW_LIMIT) {
-    const rows = await loadCollegeComments(teacher.学院);
-    const teacherId = String(teacher.id);
-
-    return rows
-      .filter((row) => String(row.老师id) === teacherId)
-      .map((row) => ({
-        id: row.评论id,
-        teacherName: row.老师姓名,
-        time: row.发表时间,
-        netUpvotes: Number(row.点赞减去点踩数量) || 0,
-        upvotes: Number(row.点赞量) || 0,
-        downvotes: Number(row.点踩量) || 0,
-        content: row.内容.replace(/\\n/g, "\n").trim()
-      }))
-      .sort((a, b) => (a.time < b.time ? 1 : -1))
-      .slice(0, limit);
-  }
-
   async function matchTeacher(name, college = null) {
-    const teachers = await loadTeachers();
-    const candidates = teachers.filter((teacher) => teacher.姓名 === name);
+    const searchResults = await searchTeachers(name);
+    const candidates = searchResults.filter((teacher) => teacher.name === name);
 
     if (candidates.length === 0) {
       return {
@@ -267,7 +328,7 @@
 
     if (college !== null && college !== "") {
       const collegeMatches = candidates.filter(
-        (teacher) => teacher.学院 === college
+        (teacher) => teacher.college === college
       );
       if (collegeMatches.length === 1) {
         return {
@@ -311,6 +372,26 @@
     };
   }
 
+  async function enrichCandidates(candidates) {
+    const limited = candidates.slice(0, MAX_CANDIDATE_DETAIL_FETCH);
+    return Promise.all(
+      limited.map(async (candidate) => {
+        const summary = teacherToSummary(candidate);
+        try {
+          const detail = await fetchTeacherDetail(candidate.id);
+          if (detail.college) {
+            summary.college = detail.college;
+          }
+          summary.rating = detail.rating;
+          summary.reviewCount = detail.reviewCount;
+        } catch {
+          // 详情页失败时退回搜索结果里的粗略数据。
+        }
+        return summary;
+      })
+    );
+  }
+
   async function queryTeacher(name, college = null, options = {}) {
     const match = await matchTeacher(name, college);
 
@@ -324,54 +405,67 @@
     }
 
     if (match.status === "ambiguous" || match.selected === null) {
+      const candidates = await enrichCandidates(match.candidates);
       return buildResult({
         status: match.status,
         confidence: match.confidence,
         name,
         college,
-        candidates: match.candidates.map(teacherToSummary)
+        candidates
       });
     }
 
     const selected = match.selected;
-    const courses = [];
+    let detail = null;
     try {
-      const gpa = await loadGpaMap();
-      const gpaEntries =
-        gpa[selected.姓名] || gpa[selected.姓名.toUpperCase()] || [];
-      gpaEntries.forEach((entry) => {
-        courses.push({
-          course: entry[0],
-          gpa: entry[1],
-          students: entry[2],
-          passRate: entry[3]
-        });
-      });
+      detail = await fetchTeacherDetail(selected.id);
     } catch {
-      // 绩点数据加载失败时不阻塞主查询结果。
+      detail = null;
     }
 
     let reviews = [];
+    let reviewsUnavailable = false;
     if (options.includeReviews === true) {
-      reviews = await fetchReviews(selected).catch(() => []);
+      try {
+        reviews = await fetchReviews(selected.id);
+      } catch {
+        reviewsUnavailable = true;
+      }
     }
 
     return buildResult({
       status: match.status,
       confidence: match.confidence,
-      name: selected.姓名,
-      teacher: selected,
-      courses,
-      reviews
+      name: detail !== null && detail.name ? detail.name : selected.name,
+      college: detail !== null && detail.college
+        ? detail.college
+        : selected.college,
+      teacher: {
+        id: selected.id,
+        name: selected.name,
+        college:
+          detail !== null && detail.college
+            ? detail.college
+            : selected.college,
+        rating: detail !== null ? detail.rating : selected.rating,
+        reviewCount: detail !== null ? detail.reviewCount : null
+      },
+      courses: detail !== null ? detail.courses : [],
+      reviews,
+      reviewsUnavailable,
+      url: `${TEACHER_URL_PREFIX}${selected.id}/`
     });
   }
 
   const api = {
     queryTeacher,
     matchTeacher,
+    searchTeachers,
+    fetchTeacherDetail,
     fetchReviews,
-    loadTeachers,
-    parseCSV
+    parseSearchResults,
+    parseTeacherPage,
+    parseComments
   };
   const target = typeof globalThis !== "undefined" ? globalThis : self;
   target.ZJUTeacherService = api;

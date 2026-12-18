@@ -2,7 +2,7 @@
   "use strict";
 
   const LOG_PREFIX = "[ZJU Teacher Helper]";
-  const CHALAOSHI_BASE_URL = "https://chalaoshi.netlify.app/";
+  const CHALAOSHI_BASE_URL = "https://dahua309.uk/";
   const MAX_REVIEWS = 5;
   const STYLES = `
     :host {
@@ -187,10 +187,16 @@
     console.info(LOG_PREFIX, ...messages);
   }
 
-  function buildSearchUrl(name) {
-    const url = new URL(CHALAOSHI_BASE_URL);
-    url.searchParams.set("zju_teacher", name);
-    return url.toString();
+  function buildSearchUrl() {
+    return CHALAOSHI_BASE_URL;
+  }
+
+  function formatRating(rating) {
+    if (rating === null || rating === undefined || rating === "") {
+      return "暂无评分";
+    }
+    const value = Number(rating);
+    return Number.isFinite(value) ? value.toFixed(2) : String(rating);
   }
 
   function createElement(tag, className, text) {
@@ -250,17 +256,24 @@
     );
     const list = createElement("ul", "zju-teacher-helper-modal-courses");
     courses.forEach((course) => {
-      const item = createElement(
-        "li",
-        null,
-        `${course.course} · 绩点 ${course.gpa} ± ${course.passRate} · ${course.students} 人`
-      );
+      const parts = [course.course];
+      if (course.gpa !== null && course.gpa !== undefined && course.gpa !== "") {
+        parts.push(`绩点 ${course.gpa}`);
+      }
+      if (
+        course.students !== null &&
+        course.students !== undefined &&
+        course.students !== ""
+      ) {
+        parts.push(`${course.students} 人`);
+      }
+      const item = createElement("li", null, parts.join(" · "));
       list.appendChild(item);
     });
     body.appendChild(list);
   }
 
-  function renderReviews(reviews) {
+  function renderReviews(reviews, reviewsUnavailable = false) {
     body.appendChild(
       createElement("div", "zju-teacher-helper-modal-section", "📝 最新评价")
     );
@@ -271,7 +284,9 @@
         createElement(
           "div",
           "zju-teacher-helper-modal-status",
-          "该教师暂无评价"
+          reviewsUnavailable
+            ? "评价内容暂时无法加载（评论接口受限）"
+            : "该教师暂无评价"
         )
       );
     } else {
@@ -287,11 +302,20 @@
             review.content || "(无评价内容)"
           )
         );
+        const metaParts = [];
+        if (review.time) {
+          metaParts.push(review.time);
+        }
+        if (review.upvotes > 0) {
+          metaParts.push(`👍 ${review.upvotes}`);
+        } else if (review.upvotes < 0) {
+          metaParts.push(`👎 ${Math.abs(review.upvotes)}`);
+        }
         item.appendChild(
           createElement(
             "div",
             "zju-teacher-helper-modal-review-meta",
-            `${review.time} · 👍 ${review.upvotes} · 👎 ${review.downvotes}`
+            metaParts.join(" · ")
           )
         );
         container.appendChild(item);
@@ -341,12 +365,19 @@
       "div",
       "zju-teacher-helper-modal-summary"
     );
-    summary.appendChild(addKv("⭐ 综合评分", result.rating));
-    summary.appendChild(addKv("💬 评价人数", result.reviewCount));
+    summary.appendChild(addKv("⭐ 综合评分", formatRating(result.rating)));
+    summary.appendChild(
+      addKv(
+        "💬 评价人数",
+        result.reviewCount === null || result.reviewCount === undefined
+          ? "—"
+          : result.reviewCount
+      )
+    );
     body.appendChild(summary);
 
     renderCourses(result.courses);
-    renderReviews(result.reviews);
+    renderReviews(result.reviews, result.reviewsUnavailable === true);
     renderKeywords(result.reviews);
   }
 
@@ -366,7 +397,7 @@
       const button = createElement(
         "button",
         "zju-teacher-helper-modal-candidate",
-        `${candidate.name} · ${candidate.college} · 评分 ${candidate.rating}（${candidate.reviewCount} 条评价）`
+        `${candidate.name} · ${candidate.college} · 评分 ${formatRating(candidate.rating)}（${candidate.reviewCount || 0} 条评价）`
       );
       button.addEventListener("click", () => {
         open(candidate.name, { college: candidate.college });
@@ -376,7 +407,7 @@
   }
 
   function render(result) {
-    link.href = buildSearchUrl(result.name);
+    link.href = result.url || buildSearchUrl(result.name);
     link.textContent = "查看完整评价 ↗";
 
     if (result.status === "found") {

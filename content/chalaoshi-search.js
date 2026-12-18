@@ -3,7 +3,7 @@
 
   const LOG_PREFIX = "[ZJU Teacher Helper]";
   const SEARCH_PARAM = "zju_teacher";
-  const SEARCH_INPUT_ID = "search";
+  const SEARCH_INPUT_ID = "search-content";
   const WAIT_TIMEOUT_MS = 10000;
 
   function log(...messages) {
@@ -17,6 +17,8 @@
     }
     input.value = name;
     input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("keyup", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
     return true;
   }
 

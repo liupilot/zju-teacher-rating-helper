@@ -2,7 +2,7 @@
 
 ZJU Teacher Rating Helper 是一个 Chrome/Edge Manifest V3 浏览器扩展，帮助浙江大学学生在选课页面直接查看查老师网站的教师评价，无需复制姓名、打开网站、粘贴搜索。
 
-当前版本 0.2.0（Manifest V3），需要 Chrome 88+ 或 Edge 88+（Chromium 88 及以上内核）；不支持 Firefox。作者：liupilot，项目主页：https://github.com/liupilot/zju-teacher-rating-helper
+当前版本 0.3.0（Manifest V3），需要 Chrome 96+ 或 Edge 96+（Chromium 96 及以上内核）；不支持 Firefox。作者：liupilot，项目主页：https://github.com/liupilot/zju-teacher-rating-helper
 
 ## 功能
 
@@ -14,7 +14,7 @@ ZJU Teacher Rating Helper 是一个 Chrome/Edge Manifest V3 浏览器扩展，�
   - 开设课程与绩点
   - 最新 5 条评价
   - “评价中常提到”关键词（纯本地规则，不包装成客观事实）
-- “查看完整评价”跳转到查老师网站并自动填入教师姓名搜索
+- “查看完整评价”跳转到查老师网站对应的教师页面
 - 同名教师不自动选择，弹窗内提供候选列表
 - 查询结果使用 `chrome.storage.local` 缓存 24 小时
 
@@ -64,13 +64,13 @@ zju-teacher-rating-helper/
 
 ## 数据来源
 
-插件读取查老师网站公开的静态数据文件：
+插件读取查老师新站 `https://dahua309.uk` 的公开页面（旧站 `chalaoshi.netlify.app` 已停服）：
 
-- `https://chalaoshi.netlify.app/cls/teachers.csv`：姓名、学院、评分、评价人数等
-- `https://chalaoshi.netlify.app/cls/gpa.json`：开设课程与绩点
-- `https://chalaoshi.netlify.app/cls/comment_{学院}.csv`：教师评论
+- `https://dahua309.uk/search?q=<姓名>`：搜索结果片段，用于匹配教师与教师 id
+- `https://dahua309.uk/t/<id>/`：教师详情页，包含评分、评价人数、学院、开设课程与绩点
+- `https://api.dahua309.uk/comments/<id>?sort=time`：教师评论
 
-查老师网站没有后端 API，插件在 background service worker 中直接读取这些公开文件。以上数据的版权归查老师网站及评论发布者所有，本扩展只做本地读取与展示。
+查老师新站没有公开的 CSV 静态文件，插件在 background service worker 中直接请求上述页面并用正则解析 HTML。评论接口位于 `api.dahua309.uk`，受 Cloudflare 保护，直接请求会被拦截，因此插件通过 `declarativeNetRequest` 动态规则为该接口的请求补上 `Referer: https://dahua309.uk/`。以上数据的版权归查老师网站及评论发布者所有，本扩展只做本地读取与展示。
 
 ## 安装方法
 
@@ -101,23 +101,24 @@ zju-teacher-rating-helper/
 ## 常见问题
 
 - 看不到按钮：确认扩展已加载，当前页面为 `https://zdbk.zju.edu.cn/`，并等待课程展开后的扫描
-- 显示“查询失败”：查老师网站暂时无法访问或网络异常，稍后会自动重试
+- 显示“查询失败”：查老师新站（dahua309.uk）暂时无法访问或网络异常，稍后会自动重试
 - 显示“同名 N 位”：查老师数据中存在多位同名教师，需要在弹窗中选择
-- 显示“未找到”：查老师数据集中暂无该教师
+- 显示“未找到”：查老师数据中暂无该教师
 - 页面结构变化：控制台会提示“选课页面结构可能已变化”，需要更新识别规则
+- 弹窗里没有评论：确认扩展拥有 `api.dahua309.uk` 的主机权限（重新加载扩展即可），评论接口被拦截时评分与课程仍会显示
 
 ## 已知限制
 
 - 识别依赖当前选课页真实 DOM 结构：`table.table.table-hover`、`tbody tr.body_tr`、`td.jsxm` 和表头“教师”
-- 查老师网站没有教师详情页 URL，只能跳转到自动搜索页
-- 查老师数据是公开静态文件快照，不是实时数据库，评论更新取决于站长更新文件
+- 数据通过解析查老师新站页面得到，网站改版时需要同步更新解析规则
+- 评论接口只返回一个净赞数，弹窗按净赞显示 👍/👎
 - 同名且同学院的教师仍无法区分时，候选列表需要人工确认
 - 查询结果缓存 24 小时，缓存期内不重新拉取数据
 
 ## 免责声明
 
 - 本项目为个人学习作品，与浙江大学、浙江大学选课系统（`zdbk.zju.edu.cn`）以及“查老师”网站均无任何隶属或合作关系，不代表任何官方立场。
-- 所有教师评价数据均来自“查老师”网站的公开静态文件（`teachers.csv` / `gpa.json` / `comment_*.csv`）。数据的版权与内容归原站及评论发布者所有，本扩展仅作本地读取与展示，不修改、不保存副本、不再对外分发。
+- 所有教师评价数据均来自“查老师”网站（`dahua309.uk`）的公开页面与接口。数据的版权与内容归原站及评论发布者所有，本扩展仅作读取与展示，不修改、不保存副本、不再对外分发。
 - 评价内容属于发布者的主观意见，不代表本项目作者的立场；评分与评论仅供参考，不构成选课建议，请以学校官方信息为准。
 - 扩展完全在浏览器本地运行，不收集、不上传任何用户数据，不读取账号信息。
 - 第三方页面结构或数据格式发生变化时，功能可能失效或显示异常，作者不对此承担责任。

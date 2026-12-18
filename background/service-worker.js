@@ -3,10 +3,54 @@ importScripts("cache-service.js");
 
 const LOG_PREFIX = "[ZJU Teacher Helper]";
 const QUERY_TIMEOUT_MS = 20000;
+const REFERER_RULE_ID = 1;
+const REFERER_RULE_VALUE = "https://dahua309.uk/";
 const pendingRequests = new Map();
+
+// 查老师评论接口（api.dahua309.uk）来自 Cloudflare，直接由扩展发起请求会被拦截，
+// 需要通过 declarativeNetRequest 把 Referer 改成主站域名。
+function ensureCommentsRefererRule() {
+  if (!chrome.declarativeNetRequest?.updateDynamicRules) {
+    return Promise.resolve();
+  }
+  return chrome.declarativeNetRequest
+    .updateDynamicRules({
+      removeRuleIds: [REFERER_RULE_ID],
+      addRules: [
+        {
+          id: REFERER_RULE_ID,
+          priority: 1,
+          action: {
+            type: "modifyHeaders",
+            requestHeaders: [
+              {
+                header: "Referer",
+                operation: "set",
+                value: REFERER_RULE_VALUE
+              }
+            ]
+          },
+          condition: {
+            urlFilter: "||api.dahua309.uk/",
+            resourceTypes: ["xmlhttprequest", "other"]
+          }
+        }
+      ]
+    })
+    .catch((error) => {
+      console.warn(`${LOG_PREFIX} 设置评论接口 Referer 规则失败`, error);
+    });
+}
+
+ensureCommentsRefererRule();
 
 chrome.runtime.onInstalled.addListener(() => {
   console.info(`${LOG_PREFIX} Background Service Worker 已安装`);
+  ensureCommentsRefererRule();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  ensureCommentsRefererRule();
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {

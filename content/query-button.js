@@ -4,7 +4,7 @@
   const LOG_PREFIX = "[ZJU Teacher Helper]";
   const BUTTON_CLASS = "zju-teacher-helper-query-button";
   const BUTTON_LABEL = "⭐ 查询评价";
-  const CHALAOSHI_BASE_URL = "https://chalaoshi.netlify.app/";
+  const CHALAOSHI_BASE_URL = "https://dahua309.uk/";
   const STATE_CLASSES = {
     loading: "zju-teacher-helper-query-loading",
     found: "zju-teacher-helper-query-found",
@@ -62,8 +62,11 @@
   }
 
   function formatRating(rating) {
+    if (rating === null || rating === undefined || rating === "") {
+      return "暂无评分";
+    }
     const value = Number(rating);
-    return Number.isFinite(value) ? value.toFixed(2) : "0.00";
+    return Number.isFinite(value) ? value.toFixed(2) : String(rating);
   }
 
   function setLoading(button) {
@@ -76,9 +79,12 @@
     clearStateClasses(button);
 
     if (result.status === "found") {
-      button.textContent = `⭐ ${formatRating(result.rating)} 💬 ${result.reviewCount}`;
+      const reviewCount = result.reviewCount === null || result.reviewCount === undefined
+        ? 0
+        : result.reviewCount;
+      button.textContent = `⭐ ${formatRating(result.rating)} 💬 ${reviewCount}`;
       button.classList.add(STATE_CLASSES.found);
-      button.title = `${result.name} · ${result.college} · 评分 ${result.rating} / ${result.reviewCount} 条评价`;
+      button.title = `${result.name} · ${result.college} · 评分 ${formatRating(result.rating)} / ${reviewCount} 条评价`;
       return;
     }
 

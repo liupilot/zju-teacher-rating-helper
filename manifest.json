@@ -2,16 +2,18 @@
   "manifest_version": 3,
   "name": "浙江大学选课老师评价助手",
   "short_name": "ZJU Teacher Helper",
-  "version": "0.2.0",
-  "minimum_chrome_version": "88",
+  "version": "0.3.0",
+  "minimum_chrome_version": "96",
   "description": "在浙江大学选课系统中帮助快速查看教师评价。",
   "author": "liupilot",
   "homepage_url": "https://github.com/liupilot/zju-teacher-rating-helper",
   "permissions": [
-    "storage"
+    "storage",
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
-    "https://chalaoshi.netlify.app/*"
+    "https://dahua309.uk/*",
+    "https://api.dahua309.uk/*"
   ],
   "background": {
     "service_worker": "background/service-worker.js"
@@ -38,7 +40,7 @@
     },
     {
       "matches": [
-        "https://chalaoshi.netlify.app/*"
+        "https://dahua309.uk/*"
       ],
       "js": [
         "content/chalaoshi-search.js"
